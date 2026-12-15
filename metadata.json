@@ -1,0 +1,6 @@
+{
+  "name": "EduPulse AI",
+  "description": "Smart Student Performance & Academic Intelligence System with ML risk prediction, attendance analytics, and EduBuddy AI assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
