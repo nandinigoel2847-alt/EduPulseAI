@@ -19,21 +19,36 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+interface AuthResponse {
+  token: string;
+  user: AuthUser;
+  error?: string;
+}
+
+async function submitAuthRequest(url: string, payload: unknown, fallbackError: string): Promise<AuthResponse> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(`Authentication server unavailable (${res.status}). Ensure the EduPulse AI backend is running.`);
+  }
+  const data = (await res.json()) as AuthResponse;
+  if (!res.ok) {
+    throw new Error(data.error || fallbackError);
+  }
+  return data;
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Token kept strictly in React memory for session security
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
 
   const login = useCallback(async (email: string, password: string) => {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'Sign in failed.');
-    }
+    const data = await submitAuthRequest('/api/auth/login', { email, password }, 'Sign in failed.');
     setToken(data.token);
     setUser(data.user);
   }, []);
@@ -46,15 +61,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       role: UserRole;
       departmentCode: string;
     }) => {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Registration failed.');
-      }
+      const data = await submitAuthRequest('/api/auth/register', payload, 'Registration failed.');
       setToken(data.token);
       setUser(data.user);
     },

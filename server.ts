@@ -30,6 +30,10 @@ async function startServer() {
   app.use(express.json({ limit: '2mb' }));
 
   // API routes
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'EduPulse AI Backend' });
+  });
+
   app.use('/api/auth', authRoutes);
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/students', studentRoutes);
@@ -37,10 +41,6 @@ async function startServer() {
   app.use('/api/ml', mlRoutes);
   app.use('/api/ai', aiRoutes);
   app.use('/api', adminRoutes);
-
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'EduPulse AI Backend' });
-  });
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(process.cwd(), 'dist');
