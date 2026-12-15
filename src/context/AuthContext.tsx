@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useState } from 'react';
+import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { handleStaticApiRequest, handleStaticAuth, handleStaticDownload } from '../lib/staticBackend';
 import { AuthUser, UserRole } from '../types';
 
 interface AuthContextValue {
@@ -23,32 +24,49 @@ interface AuthResponse {
   token: string;
   user: AuthUser;
   error?: string;
+  isStatic?: boolean;
 }
 
-async function submitAuthRequest(url: string, payload: unknown, fallbackError: string): Promise<AuthResponse> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error(`Authentication server unavailable (${res.status}). Ensure the EduPulse AI backend is running.`);
+async function submitAuthRequest(
+  url: string,
+  payload: Record<string, unknown>,
+  fallbackError: string
+): Promise<AuthResponse> {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (res.status === 404 || !contentType.includes('application/json')) {
+      const staticRes = await handleStaticAuth(url, payload);
+      return { ...staticRes, isStatic: true };
+    }
+    const data = (await res.json()) as AuthResponse;
+    if (!res.ok) {
+      throw new Error(data.error || fallbackError);
+    }
+    return data;
+  } catch (err) {
+    // Network errors (e.g. offline or unreachable static host API) fall back to in-browser demo mode
+    if (err instanceof TypeError) {
+      const staticRes = await handleStaticAuth(url, payload);
+      return { ...staticRes, isStatic: true };
+    }
+    throw err;
   }
-  const data = (await res.json()) as AuthResponse;
-  if (!res.ok) {
-    throw new Error(data.error || fallbackError);
-  }
-  return data;
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   // Token kept strictly in React memory for session security
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const staticModeRef = useRef(false);
 
   const login = useCallback(async (email: string, password: string) => {
     const data = await submitAuthRequest('/api/auth/login', { email, password }, 'Sign in failed.');
+    staticModeRef.current = Boolean(data.isStatic);
     setToken(data.token);
     setUser(data.user);
   }, []);
@@ -62,6 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       departmentCode: string;
     }) => {
       const data = await submitAuthRequest('/api/auth/register', payload, 'Registration failed.');
+      staticModeRef.current = Boolean(data.isStatic);
       setToken(data.token);
       setUser(data.user);
     },
@@ -69,12 +88,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(() => {
+    staticModeRef.current = false;
     setToken(null);
     setUser(null);
   }, []);
 
   const apiFetch = useCallback(
     async <T = unknown>(url: string, options: RequestInit = {}): Promise<T> => {
+      if (staticModeRef.current || token?.startsWith('static-demo-token-')) {
+        return handleStaticApiRequest<T>(url, options, user);
+      }
+
       const headers = new Headers(options.headers);
       if (token) {
         headers.set('Authorization', `Bearer ${token}`);
@@ -98,32 +122,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       return (await res.text()) as unknown as T;
     },
-    [token]
+    [token, user]
   );
 
   const downloadFile = useCallback(
     async (url: string, fallbackFilename: string) => {
-      const headers = new Headers();
-      if (token) {
-        headers.set('Authorization', `Bearer ${token}`);
-      }
-      const res = await fetch(url, { headers });
-      if (!res.ok) {
-        let errMsg = `Download failed (${res.status})`;
-        try {
-          const j = await res.json();
-          if (j.error) errMsg = j.error;
-        } catch {
-          // ignore
-        }
-        throw new Error(errMsg);
-      }
-
-      const blob = await res.blob();
-      const disposition = res.headers.get('Content-Disposition');
+      let blob: Blob;
       let filename = fallbackFilename;
-      const match = disposition?.match(/filename="([^"]+)"/);
-      if (match?.[1]) filename = match[1];
+
+      if (staticModeRef.current || token?.startsWith('static-demo-token-')) {
+        const result = handleStaticDownload(url, fallbackFilename, user);
+        blob = result.blob;
+        filename = result.filename;
+      } else {
+        const headers = new Headers();
+        if (token) {
+          headers.set('Authorization', `Bearer ${token}`);
+        }
+        const res = await fetch(url, { headers });
+        if (!res.ok) {
+          let errMsg = `Download failed (${res.status})`;
+          try {
+            const j = await res.json();
+            if (j.error) errMsg = j.error;
+          } catch {
+            // ignore
+          }
+          throw new Error(errMsg);
+        }
+
+        blob = await res.blob();
+        const disposition = res.headers.get('Content-Disposition');
+        const match = disposition?.match(/filename="([^"]+)"/);
+        if (match?.[1]) filename = match[1];
+      }
 
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -134,7 +166,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       a.remove();
       URL.revokeObjectURL(objectUrl);
     },
-    [token]
+    [token, user]
   );
 
   return (
